@@ -1,10 +1,10 @@
 import {
   CATS, catById, classify, placeName, priceLevelNum, PRICE_WORD, priceRangeText, distanceM, estimateMinutes,
   pickBest, bayesRating, balanceScore, verdict, departureMs, clock, plural, fmtCount, fmtDist, fmtShort,
-} from './logic.js?v=3';
-import { createGoogleApi, explainError, checkKey, ApiError } from './google.js?v=3';
-import { createDemoApi, DEMO_CENTER } from './demo.js?v=3';
-import * as store from './store.js?v=3';
+} from './logic.js?v=4';
+import { createGoogleApi, explainError, checkKey, ApiError } from './google.js?v=4';
+import { createDemoApi, DEMO_CENTER } from './demo.js?v=4';
+import * as store from './store.js?v=4';
 
 const { settings, saved } = store;
 const $ = (s, r = document) => r.querySelector(s);
@@ -716,7 +716,7 @@ function renderSettings() {
       </div>
       <button class="btn" data-act="clear-cache">Очистить кэш поиска</button>
     </div>
-    <p class="small mute">Данные о заведениях и маршрутах — Google Maps Platform. Карта — © участники OpenStreetMap, © CARTO.</p>
+    <p class="small mute">Данные о заведениях и маршрутах — Google Maps Platform. Карта — © участники OpenStreetMap.</p>
     <p class="small mute">Версия ${esc(window.KP_VERSION || '?')}</p>`;
   $('#import-in').addEventListener('change', async (ev) => {
     const f = ev.target.files?.[0];
@@ -751,7 +751,7 @@ function startReal() {
   else locate();
 }
 
-// ---------- Карта (Leaflet + тайлы CARTO на данных OpenStreetMap, загружается при первом открытии) ----------
+// ---------- Карта (Leaflet + тайлы OpenStreetMap, загружается при первом открытии) ----------
 let leafletP = null;
 function loadLeaflet() {
   if (window.L) return Promise.resolve(window.L);
@@ -768,42 +768,18 @@ function loadLeaflet() {
   return leafletP;
 }
 
-const TILES = {
-  light: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
-  dark: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
-};
-const darkMq = matchMedia('(prefers-color-scheme: dark)');
-let tileLayer = null;
+// Подложка — OpenStreetMap: бесплатно и без ключа (CARTO стал требовать свой ключ).
+// Ночью та же карта перекрашивается фильтром в styles.css.
 function setTiles() {
   const L = window.L;
-  if (!S.map || !L) return;
-  const want = darkMq.matches ? 'dark' : 'light';
-  if (tileLayer?.kp === want || (tileLayer?.kp === 'osm' && tilesFailed)) return;
-  if (tileLayer) S.map.removeLayer(tileLayer);
-  tileLayer = L.tileLayer(TILES[want], { subdomains: 'abcd', maxZoom: 20, attribution: '© OpenStreetMap © CARTO' });
-  tileLayer.kp = want;
+  const layer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' });
   let ok = 0, bad = 0;
-  tileLayer.on('tileload', () => { ok++; });
-  tileLayer.on('tileerror', () => {
-    bad++;
-    if (bad >= 4 && ok === 0 && !tilesFailed) {
-      // подложка CARTO недоступна (блокировщик?) — берём обычную OpenStreetMap
-      tilesFailed = true;
-      S.map.removeLayer(tileLayer);
-      tileLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' });
-      tileLayer.kp = 'osm';
-      let ok2 = 0, bad2 = 0;
-      tileLayer.on('tileload', () => { ok2++; });
-      tileLayer.on('tileerror', () => {
-        if (++bad2 === 4 && ok2 === 0) mapNote('Не грузится подложка карты (блокировщик рекламы или нет интернета?) — места всё равно на своих точках.');
-      });
-      tileLayer.addTo(S.map);
-    }
+  layer.on('tileload', () => { ok++; });
+  layer.on('tileerror', () => {
+    if (++bad === 4 && ok === 0) mapNote('Не грузится подложка карты (блокировщик рекламы или нет интернета?) — места всё равно на своих точках.');
   });
-  tileLayer.addTo(S.map);
+  layer.addTo(S.map);
 }
-let tilesFailed = false;
-darkMq.addEventListener?.('change', setTiles);
 
 const mapNote = (text) => { const n = $('#map-note'); n.textContent = text || ''; n.hidden = !text; };
 
@@ -870,6 +846,7 @@ async function drawMap() {
     S.pins.push({ id: x.p.id, ll: L.latLng(ll), marker: m, w, score: balanceScore(x.p, x.t.best) + (x.st.color === 'red' ? -40 : 0) });
   }
   if (S.sel && !items.some((x) => x.p.id === S.sel)) S.sel = null;
+  measurePins();
   // подгоняем масштаб только при новом поиске, а не при каждом фильтре
   const fitKey = `${S.results?.key}|${S.origin.lat}|${S.origin.lng}`;
   if (S.fitKey !== fitKey && items.length) {
@@ -890,29 +867,55 @@ function fitMap() {
   const L = window.L;
   if (!S.map || !S.origin) return;
   const pts = [[S.origin.lat, S.origin.lng], ...S.pins.map((p) => p.ll)];
-  // ближайшие 12 по баллу — чтобы не отдалять карту из-за одного дальнего места
-  const top = S.pins.slice().sort((a, b) => b.score - a.score).slice(0, 12).map((p) => p.ll);
+  // 6 лучших по баллу — крупно, чтобы подписи читались; остальные видны при отдалении
+  const top = S.pins.slice().sort((a, b) => b.score - a.score).slice(0, 6).map((p) => p.ll);
   const b = L.latLngBounds(top.length ? [pts[0], ...top] : pts);
-  S.map.fitBounds(b, { paddingTopLeft: [30, 70], paddingBottomRight: [30, S.sel ? 190 : 40], maxZoom: 16 });
+  S.map.fitBounds(b, { paddingTopLeft: [40, 120], paddingBottomRight: [40, S.sel ? 190 : 30], maxZoom: 17 });
 }
 
-/** Раскрываем подписи там, где они не налезают друг на друга; остальные — компактные «● 7 мин» */
+/** Настоящие размеры подписей (на телефоне с крупным шрифтом они больше расчётных) */
+function measurePins() {
+  const els = S.pins.map((m) => m.marker.getElement()?.firstElementChild);
+  els.forEach((el) => el?.classList.remove('compact', 'tiny', 'below'));
+  els.forEach((el, i) => { const m = S.pins[i]; m.h = el?.offsetHeight || 46; m.w = el?.offsetWidth || m.w; });
+  els.forEach((el) => el?.classList.add('compact'));
+  els.forEach((el, i) => { const m = S.pins[i]; m.ch = el?.offsetHeight || 28; m.cw = el?.offsetWidth || 70; });
+}
+
+/** Подписи не налезают друг на друга: лучшие места — полностью, дальше «● 7 мин», а где тесно — просто цветная точка */
 function declutter() {
   if (!S.map || !S.pins.length) return;
   const size = S.map.getSize();
   const placed = [];
+  const over = (a, b) => !(a.x2 < b.x1 || a.x1 > b.x2 || a.y2 < b.y1 || a.y1 > b.y2);
+  const hit = (bx) => placed.some((q) => over(bx, q));
+  for (const m of S.pins) m.pt = S.map.latLngToContainerPoint(m.ll);
+  // подпись не должна прятать под собой точки других мест
+  const hidesDot = (bx, id) => S.pins.some((q) => q.id !== id && q.pt.x + 6 > bx.x1 && q.pt.x - 6 < bx.x2 && q.pt.y + 6 > bx.y1 && q.pt.y - 6 < bx.y2);
   const order = S.pins.slice().sort((a, b) => (b.id === S.sel) - (a.id === S.sel) || b.score - a.score);
+  let rank = 0;
   for (const m of order) {
     const el = m.marker.getElement()?.firstElementChild;
     if (!el) continue;
-    const pt = S.map.latLngToContainerPoint(m.ll);
-    const inView = pt.x > -120 && pt.x < size.x + 120 && pt.y > -80 && pt.y < size.y + 80;
-    const big = { x1: pt.x - m.w / 2, x2: pt.x + m.w / 2, y1: pt.y - 58, y2: pt.y };
-    const hit = (bx) => placed.some((q) => !(bx.x2 < q.x1 || bx.x1 > q.x2 || bx.y2 < q.y1 || bx.y1 > q.y2));
-    const expand = m.id === S.sel || (inView && !hit(big));
-    el.classList.toggle('compact', !expand);
-    m.marker.setZIndexOffset(m.id === S.sel ? 2000 : expand ? 1000 : 0);
-    if (inView) placed.push(expand ? big : { x1: pt.x - 34, x2: pt.x + 34, y1: pt.y - 36, y2: pt.y });
+    const pt = m.pt;
+    const vip = rank++ < 3; // три лучших места подписываем, даже если рядом теснота
+    const inView = pt.x > -150 && pt.x < size.x + 150 && pt.y > -20 && pt.y < size.y + 90;
+    // подпись над точкой (по умолчанию) или под ней, если сверху занято
+    const box = (w, h, below) => below
+      ? { x1: pt.x - w / 2 - 3, x2: pt.x + w / 2 + 3, y1: pt.y + 2, y2: pt.y + 9 + h + 3 }
+      : { x1: pt.x - w / 2 - 3, x2: pt.x + w / 2 + 3, y1: pt.y - 9 - h - 3, y2: pt.y - 2 };
+    const tries = [['big', false], ['big', true], ['compact', false], ['compact', true]];
+    let mode = 'tiny', below = false, used = { x1: pt.x - 9, x2: pt.x + 9, y1: pt.y - 9, y2: pt.y + 9 };
+    for (const [md, bl] of tries) {
+      const bx = md === 'big' ? box(m.w, m.h || 46, bl) : box(m.cw || 70, m.ch || 28, bl);
+      const must = m.id === S.sel && md === 'big' && bl; // выбранное место — всегда с полной подписью
+      if (!inView ? md === 'compact' : (!hit(bx) && (vip || !hidesDot(bx, m.id))) || must) { mode = md; below = bl; used = bx; break; }
+    }
+    el.classList.toggle('compact', mode === 'compact');
+    el.classList.toggle('tiny', mode === 'tiny');
+    el.classList.toggle('below', below);
+    m.marker.setZIndexOffset(m.id === S.sel ? 3000 : mode === 'big' ? 2000 : mode === 'compact' ? 1000 : 0);
+    if (inView) placed.push(used);
   }
 }
 

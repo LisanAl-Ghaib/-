@@ -17,10 +17,10 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;700;800&display=swap">
-  <link rel="stylesheet" href="styles.css?v=3">
+  <link rel="stylesheet" href="styles.css?v=4">
   <script>
     // Показываем ошибки на экране, чтобы их можно было прислать скриншотом
-    window.KP_VERSION = '3';
+    window.KP_VERSION = '4';
     window.kpCrash = function (msg) {
       var el = document.getElementById('crash');
       if (!el) { document.addEventListener('DOMContentLoaded', function () { window.kpCrash(msg); }); return; }
@@ -56,7 +56,7 @@
     <section id="view-map" class="view" hidden>
       <div id="map" class="map"></div>
       <div class="legend" aria-label="Цвета точек">
-        <span><i class="dot green"></i>успеешь</span><span><i class="dot yellow"></i>скоро закроются</span><span><i class="dot red"></i>не успеешь</span>
+        <span><i class="dot green"></i>успеешь</span><span><i class="dot yellow"></i>впритык</span><span><i class="dot red"></i>не успеешь</span>
       </div>
       <button class="fab" data-act="map-fit" aria-label="Показать все места"><svg class="ic"><use href="#i-gps"/></svg></button>
       <p class="map-note" id="map-note" hidden></p>
@@ -102,6 +102,6 @@
   </svg>
 
   <noscript><p style="padding:24px">Для работы приложения нужен JavaScript.</p></noscript>
-  <script type="module" src="js/app.js?v=3" onerror="kpCrash('не загрузился файл приложения')"></script>
+  <script type="module" src="js/app.js?v=4" onerror="kpCrash('не загрузился файл приложения')"></script>
 </body>
 </html>

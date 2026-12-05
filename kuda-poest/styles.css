@@ -168,12 +168,16 @@ body.map-mode #view-map { flex: 1; position: relative; padding: 0; overflow: hid
 .map { position: absolute; inset: 0; isolation: isolate; z-index: 0; background: var(--soft); }
 .leaflet-container { font: inherit; background: var(--soft); }
 .leaflet-control-attribution { font-size: 10px; }
+/* ночная карта: та же OpenStreetMap, перекрашенная в тёмную */
+@media (prefers-color-scheme: dark) {
+  .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(.92) contrast(.88) saturate(.55); }
+}
 .map-note {
   position: absolute; z-index: 5; top: 54px; left: 50%; transform: translateX(-50%); margin: 0; max-width: calc(100% - 32px); pointer-events: none;
   background: var(--ink); color: var(--bg); font-size: 13px; padding: 6px 12px; border-radius: 999px; text-align: center; box-shadow: 0 4px 14px rgb(0 0 0 / .25);
 }
 .legend {
-  position: absolute; z-index: 5; top: 10px; left: 10px; display: flex; gap: 10px; flex-wrap: wrap; font-size: 12px; font-weight: 500;
+  position: absolute; z-index: 5; top: 10px; left: 10px; display: flex; gap: 9px; flex-wrap: wrap; font-size: 12px; font-weight: 500;
   background: color-mix(in srgb, var(--bg) 92%, transparent); padding: 6px 10px; border-radius: 999px; box-shadow: 0 2px 8px rgb(0 0 0 / .18);
   max-width: calc(100% - 90px);
 }
@@ -217,6 +221,12 @@ body.map-mode #view-map { flex: 1; position: relative; padding: 0; overflow: hid
 .pin.compact { padding: 4px 7px 4px 6px; border-radius: 999px; }
 .pin.compact .pn, .pin.compact .pin-i, .pin.compact .pic { display: none; }
 .pin.compact .pin-a b { font-size: 13px; }
+.pin.below { bottom: auto; top: 0; transform: translate(-50%, 9px); }
+.pin.below::after { bottom: auto; top: -7px; border: 6px solid transparent; border-top: 0; border-bottom-color: var(--bg); }
+.pin.tiny { padding: 3px; border-radius: 50%; transform: translate(-50%, 50%); box-shadow: 0 1px 4px rgb(0 0 0 / .4); }
+.pin.tiny::before { content: ''; position: absolute; inset: -12px; } /* палец попадает легче */
+.pin.tiny::after, .pin.tiny .pin-i, .pin.tiny .pin-a > :not(.dot) { display: none; }
+.pin.tiny .dot { width: 12px; height: 12px; margin: 0; }
 .pin.sel { border-color: var(--acc); box-shadow: 0 0 0 3px color-mix(in srgb, var(--acc) 35%, transparent), 0 4px 14px rgb(0 0 0 / .35); }
 .me-wrap { background: none; border: 0; }
 .me-dot { width: 22px; height: 22px; border-radius: 50%; background: #1a73e8; border: 3px solid #fff; box-shadow: 0 0 0 8px rgb(26 115 232 / .22); }
