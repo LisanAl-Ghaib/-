@@ -105,8 +105,9 @@ export function createGoogleApi(key) {
 
   async function stations(center, radius) {
     const body = {
-      includedTypes: ['subway_station', 'light_rail_station'],
-      maxResultCount: 12,
+      // train_station — это и электрички/RER/МЦД, без них в пригородах станций «нет»
+      includedTypes: ['subway_station', 'light_rail_station', 'train_station'],
+      maxResultCount: 15,
       rankPreference: 'DISTANCE',
       languageCode: LANG,
       locationRestriction: circle(center, Math.round(radius)),

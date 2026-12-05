@@ -173,8 +173,12 @@ export function statusAt(p, whenMs, deviceOffsetMin = -new Date().getTimezoneOff
 
 const fmtLeft = (m) => (m < 60 ? `${m} мин` : `${Math.floor(m / 60)} ч${m % 60 ? ` ${m % 60} мин` : ''}`);
 
+/** Сколько минут после прихода готовы подождать открытия */
+export const SOON_MIN = 45;
+
 /**
- * Итог «успеешь ли поесть»: color = green | yellow | red | grey | none.
+ * Итог «успеешь ли поесть»: color = green | yellow | soon | red | grey | none.
+ * soon — к приходу ещё закрыто, но откроется в течение SOON_MIN минут.
  * green — открыто ещё долго; yellow — к приходу начнут закрываться; red — формально открыто, но не успеешь;
  * grey — закрыто сейчас и к приходу; none — часы неизвестны.
  */
@@ -184,6 +188,11 @@ export function verdict(p, departMs, arriveMs, cat = 'restaurant') {
   if (a.state === 'unknown') return { color: 'none', text: 'Часы работы не указаны', short: 'часы?' };
   if (a.allDay) return { color: 'green', text: 'Круглосуточно', short: '24/7' };
   if (a.state === 'closed') {
+    // во Франции и не только многие открываются к ужину (19:00) — такие места не прячем
+    if (Number.isFinite(a.opensIn) && a.opensIn <= SOON_MIN) {
+      const w = Math.max(1, Math.round(a.opensIn));
+      return { color: 'soon', text: `Откроется ${a.opens} · подождать ${fmtLeft(w)}`, short: a.opens.replace(/^в /, 'с ') };
+    }
     const now = statusAt(p, departMs);
     if (now.state !== 'closed' && now.closeAt) return { color: 'red', text: `Не успеешь: закроется в ${now.closeAt}, раньше чем доберёшься`, short: `до ${now.closeAt}` };
     return { color: 'grey', text: `Закрыто · откроется ${a.opens || ''}`.trim(), short: 'закрыто' };

@@ -1,7 +1,7 @@
 // Демо-режим: вымышленный район с веткой метро и вымышленными заведениями.
 // Отвечает тем же интерфейсом, что и createGoogleApi, поэтому всё приложение работает так же.
 
-import { distanceM } from './logic.js?v=4';
+import { distanceM } from './logic.js?v=5';
 
 export const DEMO_CENTER = { lat: 55.7601, lng: 37.6255, label: 'Ст. Кленовая (демо)', sub: 'Вымышленный район' };
 

@@ -1,9 +1,9 @@
 // Service worker: приложение открывается без сети и ставится на главный экран.
 // Сеть — в первую очередь, с проверкой свежести (no-cache), чтобы обновления приходили сразу; кэш — если сети нет.
-const CACHE = 'kuda-poest-v4';
+const CACHE = 'kuda-poest-v5';
 const SHELL = [
-  './', 'index.html', 'styles.css?v=4', 'manifest.webmanifest',
-  'js/app.js?v=4', 'js/logic.js?v=4', 'js/google.js?v=4', 'js/store.js?v=4', 'js/demo.js?v=4',
+  './', 'index.html', 'styles.css?v=5', 'manifest.webmanifest',
+  'js/app.js?v=5', 'js/logic.js?v=5', 'js/google.js?v=5', 'js/store.js?v=5', 'js/demo.js?v=5',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/apple-touch-icon.png',
 ];
 

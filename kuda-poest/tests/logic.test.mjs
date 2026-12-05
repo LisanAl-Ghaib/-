@@ -74,6 +74,14 @@ assert.match(L.verdict(rest, loc(22, 50), loc(23, 5), 'restaurant').text, /Не 
 assert.equal(L.verdict(rest, loc(23, 30), loc(23, 45), 'restaurant').color, 'grey'); // закрыто и сейчас
 assert.equal(L.verdict(rest, loc(11, 50), loc(12, 5), 'restaurant').color, 'green'); // откроется к приходу
 assert.equal(L.verdict({}, loc(12), loc(12), 'bar').color, 'none');
+// Обед 12–14:30, ужин 19–23: в 18:20 приходишь в 18:40 — «откроется в 19:00»
+const fr = { utcOffsetMinutes: 60, regularOpeningHours: { periods: [0,1,2,3,4,5,6].flatMap((d) => [{ open: { day: d, hour: 12, minute: 0 }, close: { day: d, hour: 14, minute: 30 } }, per(d, 19, d, 23)]) } };
+const soon = L.verdict(fr, loc(18, 20), loc(18, 40), 'restaurant');
+assert.equal(soon.color, 'soon');
+assert.equal(soon.short, 'с 19:00');
+assert.match(soon.text, /Откроется в 19:00 · подождать 20 мин/);
+assert.equal(L.verdict(fr, loc(16), loc(16, 20), 'restaurant').color, 'grey'); // ждать 2 ч 40 мин — закрыто
+assert.equal(L.verdict(fr, loc(14, 20), loc(14, 40), 'restaurant').color, 'red'); // открыто сейчас, к приходу закрыто надолго
 // Супермаркет — не еда
 assert.equal(L.classify({ primaryType: 'supermarket', types: ['supermarket', 'deli', 'bakery'], displayName: { text: 'franprix' } }), 'other');
 assert.equal(L.classify({ primaryType: 'kebab_shop', displayName: { text: 'Istanbul' } }), 'quick');

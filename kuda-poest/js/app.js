@@ -1,10 +1,10 @@
 import {
   CATS, catById, classify, placeName, priceLevelNum, PRICE_WORD, priceRangeText, distanceM, estimateMinutes,
   pickBest, bayesRating, balanceScore, verdict, departureMs, clock, plural, fmtCount, fmtDist, fmtShort,
-} from './logic.js?v=4';
-import { createGoogleApi, explainError, checkKey, ApiError } from './google.js?v=4';
-import { createDemoApi, DEMO_CENTER } from './demo.js?v=4';
-import * as store from './store.js?v=4';
+} from './logic.js?v=5';
+import { createGoogleApi, explainError, checkKey, ApiError } from './google.js?v=5';
+import { createDemoApi, DEMO_CENTER } from './demo.js?v=5';
+import * as store from './store.js?v=5';
 
 const { settings, saved } = store;
 const $ = (s, r = document) => r.querySelector(s);
@@ -87,7 +87,7 @@ function renderHeader() {
 
 // ---------- Поиск ----------
 async function getStations(a, origin) {
-  const k = `st:${a.kind}:${origin.lat.toFixed(3)},${origin.lng.toFixed(3)}`;
+  const k = `st2:${a.kind}:${origin.lat.toFixed(3)},${origin.lng.toFixed(3)}`;
   let st = store.cacheGet(k);
   if (!st) {
     st = await a.stations(origin, Math.min(4000, Math.max(1500, settings.maxMin * 160)));
@@ -103,12 +103,22 @@ async function findPlaces(a, cat, origin) {
   const c = catById(cat);
   const walkOnly = settings.travel === 'walk';
   const radius = walkOnly ? Math.min(2000, settings.maxMin * 80) : 1000;
-  const q = (center, r) => a.nearby({ center, radius: r, include: c.include, excludePrimary: c.exclude });
-  const jobs = [q(origin, radius)];
+  // Google отдаёт не больше 20 мест за запрос, поэтому спрашиваем несколько раз:
+  // самые популярные вокруг, самые близкие вокруг и у каждой соседней станции.
+  // Списки мест кэшируем на сутки — время в пути и «открыто ли» всё равно считаются заново.
+  const q = async (center, r, rank = 'POPULARITY') => {
+    const k = `nb:${a.kind}:${cat}:${center.lat.toFixed(4)},${center.lng.toFixed(4)}:${Math.round(r)}:${rank}`;
+    const hit = a.kind !== 'demo' && store.cacheGet(k);
+    if (hit) return hit;
+    const list = await a.nearby({ center, radius: r, include: c.include, excludePrimary: c.exclude, rank });
+    if (a.kind !== 'demo') store.cacheSet(k, list, 86400e3);
+    return list;
+  };
+  const jobs = [q(origin, radius), q(origin, radius, 'DISTANCE')];
   let stations = [];
   if (!walkOnly && settings.stations) {
     try { stations = await getStations(a, origin); } catch (e) { if (isKeyError(e)) throw e; }
-    const hubs = stations.filter((s) => distanceM(origin, ll(s)) > 450).slice(0, 4);
+    const hubs = stations.filter((s) => distanceM(origin, ll(s)) > 450).slice(0, 6);
     for (const s of hubs) jobs.push(q(ll(s), 600));
     const mine = stations.find((s) => distanceM(origin, ll(s)) <= 600);
     if (mine && S.origin === origin && origin.source === 'gps') {
@@ -135,7 +145,7 @@ async function travelTimes(a, origin, places, departMs) {
     return { p, d, e };
   });
   const limit = settings.maxMin * 2 + 10;
-  const cand = est.filter((x) => (walkOnly ? x.e.walk : x.e.best) <= limit).sort((x, y) => x.d - y.d).slice(0, 80);
+  const cand = est.filter((x) => (walkOnly ? x.e.walk : x.e.best) <= limit).sort((x, y) => x.d - y.d).slice(0, 100);
   let err = null;
   if (cand.length) {
     const walkC = cand.filter((x) => x.d <= 3000);
@@ -475,7 +485,7 @@ function routeHtml(d) {
     if (r?.steps?.some((s) => s.kind === 'transit')) {
       const chain = r.steps.map((s) => s.kind === 'walk'
         ? `<span class="leg">${icon('walk')}${Math.max(1, Math.round(s.minutes))} мин</span>`
-        : `<span class="leg">${icon(/SUBWAY|METRO|RAIL/.test(s.vehicleType) ? 'metro' : 'route')}${s.line ? `<span class="line" style="${s.color ? `background:${esc(s.color)};color:${esc(s.textColor || '#fff')}` : ''}">${esc(s.line)}</span>` : esc(s.vehicle)} ${s.stops} ост.</span>`).join('<span class="arrow">→</span>');
+        : `<span class="leg">${icon(/SUBWAY|METRO|RAIL|TRAIN|TRAM/.test(s.vehicleType) ? 'metro' : 'route')}${s.line ? `<span class="line" style="${s.color ? `background:${esc(s.color)};color:${esc(s.textColor || '#fff')}` : ''}">${esc(s.line)}</span>` : esc(s.vehicle)} ${s.stops} ост.</span>`).join('<span class="arrow">→</span>');
       const rides = r.steps.filter((s) => s.kind === 'transit').map((s) => `${esc(s.vehicle)}${s.line ? ' ' + esc(s.line) : ''}: ${esc(s.from)} → ${esc(s.to)}${s.departAt && /T/.test(s.departAt) ? `, отправление в ${clock(Date.parse(s.departAt))}` : ''}`).join('<br>');
       out.push(`<div class="way"><div class="way-h">${icon('metro')}На транспорте<span class="m">${Math.round(r.minutes)} мин</span></div><div class="chain">${chain}</div><div class="stops">${rides}</div></div>`);
     } else if (d.routeLoading) out.push('<div class="way mute small">Считаю маршрут на транспорте…</div>');
@@ -789,23 +799,25 @@ function mapItems() {
   return [...near, ...red, ...(S.showFar ? far : []), ...(S.showClosed ? closed : [])];
 }
 
-function pinInfo(p) {
+function pinInfo(p, st) {
   const parts = [];
   if (p.rating) parts.push(`★${p.rating.toFixed(1).replace('.', ',')} (${fmtShort(p.userRatingCount)})`);
   const r = priceRangeText(p);
   const l = priceLevelNum(p);
   if (r) parts.push(r); else if (l) parts.push(PRICE_SHORT[l]);
+  if (st && ['yellow', 'soon', 'red'].includes(st.color) && st.short) parts.push(st.short);
   return parts.join(' · ');
 }
+/** Метка: цветная точка ровно на месте + подпись сбоку («12 мин 🚶 Название / ★4,7 · 10–20 €») */
 function pinHtml(x) {
   const { p, t, st } = x;
   const n = fin(t.best) ? `${t.src === 'est' ? '≈' : ''}${Math.max(1, Math.round(t.best))}` : '?';
   const ic = t.mode === 'WALK' ? 'walk' : 'metro';
-  const info = pinInfo(p);
-  return `<div class="pin ${st.color}${S.sel === p.id ? ' sel' : ''}">
-    <div class="pin-a"><i class="dot"></i><b>${n}</b><small>мин</small><svg class="pic" aria-hidden="true"><use href="#i-${ic}"/></svg><span class="pn">${esc(placeName(p))}</span></div>
+  const info = pinInfo(p, st);
+  return `<div class="pin ${st.color}${S.sel === p.id ? ' sel' : ''}"><i class="loc"></i><div class="lab">
+    <div class="pin-a"><b>${n}</b><small>мин</small><svg class="pic" aria-hidden="true"><use href="#i-${ic}"/></svg><span class="pn">${esc(placeName(p))}</span></div>
     ${info ? `<div class="pin-i">${esc(info)}</div>` : ''}
-  </div>`;
+  </div></div>`;
 }
 
 async function renderMap() {
@@ -822,7 +834,7 @@ async function drawMap() {
   if (!S.results && !S.loading && !S.error && S.origin) { search(); return; }
   if (!S.map) {
     S.map = L.map('map', { zoomControl: false, attributionControl: false, tap: false, fadeAnimation: false });
-    L.control.attribution({ position: 'topright', prefix: false }).addTo(S.map);
+    L.control.attribution({ position: 'bottomright', prefix: false }).addTo(S.map);
     setTiles();
     S.layer = L.layerGroup().addTo(S.map);
     S.map.on('zoomend moveend', declutter);
@@ -842,11 +854,10 @@ async function drawMap() {
     m.on('click', (ev) => { L.DomEvent.stopPropagation(ev); selectPin(x.p.id); });
     m.addTo(S.layer);
     const name = placeName(x.p);
-    const w = Math.min(230, Math.max(Math.min(name.length, 22) * 7.6 + 78, pinInfo(x.p).length * 6.6 + 24));
-    S.pins.push({ id: x.p.id, ll: L.latLng(ll), marker: m, w, score: balanceScore(x.p, x.t.best) + (x.st.color === 'red' ? -40 : 0) });
+    const w = Math.min(230, Math.max(Math.min(name.length, 22) * 7.6 + 60, pinInfo(x.p, x.st).length * 6.6 + 16));
+    S.pins.push({ id: x.p.id, ll: L.latLng(ll), marker: m, w, score: balanceScore(x.p, x.t.best) + ({ red: -40, grey: -60, soon: -10 }[x.st.color] || 0) });
   }
   if (S.sel && !items.some((x) => x.p.id === S.sel)) S.sel = null;
-  measurePins();
   // подгоняем масштаб только при новом поиске, а не при каждом фильтре
   const fitKey = `${S.results?.key}|${S.origin.lat}|${S.origin.lng}`;
   if (S.fitKey !== fitKey && items.length) {
@@ -855,8 +866,9 @@ async function drawMap() {
   } else if (!items.length && S.fitKey !== fitKey) {
     S.map.setView(me, 15);
   }
-  declutter();
+  measurePins(); // после того как у карты есть вид: до этого Leaflet ещё не создал метки
   renderPeek();
+  declutter();
   if (S.loading) return;
   if (!items.length) mapNote(S.error ? S.error.msg : 'С такими фильтрами мест нет — ослабь их.');
   else mapNote(S.results?.routesErr ? 'Время примерное (≈) — не включён Routes API' : '');
@@ -876,54 +888,74 @@ function fitMap() {
 /** Настоящие размеры подписей (на телефоне с крупным шрифтом они больше расчётных) */
 function measurePins() {
   const els = S.pins.map((m) => m.marker.getElement()?.firstElementChild);
-  els.forEach((el) => el?.classList.remove('compact', 'tiny', 'below'));
-  els.forEach((el, i) => { const m = S.pins[i]; m.h = el?.offsetHeight || 46; m.w = el?.offsetWidth || m.w; });
+  const labs = els.map((el) => el?.querySelector('.lab'));
+  els.forEach((el) => el?.classList.remove('compact', 'tiny'));
+  labs.forEach((el, i) => { const m = S.pins[i]; m.h = el?.offsetHeight || 40; m.w = el?.offsetWidth || m.w; });
   els.forEach((el) => el?.classList.add('compact'));
-  els.forEach((el, i) => { const m = S.pins[i]; m.ch = el?.offsetHeight || 28; m.cw = el?.offsetWidth || 70; });
+  labs.forEach((el, i) => { const m = S.pins[i]; m.ch = el?.offsetHeight || 24; m.cw = el?.offsetWidth || 62; });
 }
 
-/** Подписи не налезают друг на друга: лучшие места — полностью, дальше «● 7 мин», а где тесно — просто цветная точка */
+const PIN_GAP = 11; // от центра точки до подписи
+const POS = ['r', 'l', 't', 'b'];
+/**
+ * Раскладка подписей. Точки видны всегда и ничем не закрываются.
+ * Лучшие места получают полную подпись справа/слева/сверху/снизу от точки — где свободно,
+ * следующие — короткую «12 мин», а где совсем тесно остаётся только точка (нажми — раскроется).
+ */
 function declutter() {
   if (!S.map || !S.pins.length) return;
   const size = S.map.getSize();
+  const over = (a, b) => !(a.x2 <= b.x1 || a.x1 >= b.x2 || a.y2 <= b.y1 || a.y1 >= b.y2);
   const placed = [];
-  const over = (a, b) => !(a.x2 < b.x1 || a.x1 > b.x2 || a.y2 < b.y1 || a.y1 > b.y2);
-  const hit = (bx) => placed.some((q) => over(bx, q));
-  for (const m of S.pins) m.pt = S.map.latLngToContainerPoint(m.ll);
-  // подпись не должна прятать под собой точки других мест
-  const hidesDot = (bx, id) => S.pins.some((q) => q.id !== id && q.pt.x + 6 > bx.x1 && q.pt.x - 6 < bx.x2 && q.pt.y + 6 > bx.y1 && q.pt.y - 6 < bx.y2);
+  // элементы поверх карты: легенда, кнопка, карточка снизу
+  const mapBox = $('#map').getBoundingClientRect();
+  for (const sel of ['.legend', '.fab', '#peek', '#map-note']) {
+    const e = $('#view-map ' + sel);
+    if (!e || e.hidden) continue;
+    const r = e.getBoundingClientRect();
+    if (r.width) placed.push({ x1: r.left - mapBox.left, x2: r.right - mapBox.left, y1: r.top - mapBox.top, y2: r.bottom - mapBox.top });
+  }
+  const dots = S.pins.map((m) => { m.pt = S.map.latLngToContainerPoint(m.ll); return { id: m.id, x1: m.pt.x - 8, x2: m.pt.x + 8, y1: m.pt.y - 8, y2: m.pt.y + 8 }; });
+  if (S.origin) { const o = S.map.latLngToContainerPoint([S.origin.lat, S.origin.lng]); dots.push({ id: '@me', x1: o.x - 12, x2: o.x + 12, y1: o.y - 12, y2: o.y + 12 }); }
+  const inside = (b) => b.x1 >= 2 && b.y1 >= 2 && b.x2 <= size.x - 2 && b.y2 <= size.y - 2;
+  const free = (b, id) => inside(b) && !placed.some((q) => over(b, q)) && !dots.some((d) => d.id !== id && over(b, d));
+  const box = (pt, w, h, pos) => {
+    const g = PIN_GAP;
+    if (pos === 'r') return { x1: pt.x + g - 1, x2: pt.x + g + w + 1, y1: pt.y - h / 2 - 1, y2: pt.y + h / 2 + 1 };
+    if (pos === 'l') return { x1: pt.x - g - w - 1, x2: pt.x - g + 1, y1: pt.y - h / 2 - 1, y2: pt.y + h / 2 + 1 };
+    if (pos === 't') return { x1: pt.x - w / 2 - 1, x2: pt.x + w / 2 + 1, y1: pt.y - g - h - 1, y2: pt.y - g + 1 };
+    return { x1: pt.x - w / 2 - 1, x2: pt.x + w / 2 + 1, y1: pt.y + g - 1, y2: pt.y + g + h + 1 };
+  };
   const order = S.pins.slice().sort((a, b) => (b.id === S.sel) - (a.id === S.sel) || b.score - a.score);
-  let rank = 0;
   for (const m of order) {
     const el = m.marker.getElement()?.firstElementChild;
     if (!el) continue;
     const pt = m.pt;
-    const vip = rank++ < 3; // три лучших места подписываем, даже если рядом теснота
-    const inView = pt.x > -150 && pt.x < size.x + 150 && pt.y > -20 && pt.y < size.y + 90;
-    // подпись над точкой (по умолчанию) или под ней, если сверху занято
-    const box = (w, h, below) => below
-      ? { x1: pt.x - w / 2 - 3, x2: pt.x + w / 2 + 3, y1: pt.y + 2, y2: pt.y + 9 + h + 3 }
-      : { x1: pt.x - w / 2 - 3, x2: pt.x + w / 2 + 3, y1: pt.y - 9 - h - 3, y2: pt.y - 2 };
-    const tries = [['big', false], ['big', true], ['compact', false], ['compact', true]];
-    let mode = 'tiny', below = false, used = { x1: pt.x - 9, x2: pt.x + 9, y1: pt.y - 9, y2: pt.y + 9 };
-    for (const [md, bl] of tries) {
-      const bx = md === 'big' ? box(m.w, m.h || 46, bl) : box(m.cw || 70, m.ch || 28, bl);
-      const must = m.id === S.sel && md === 'big' && bl; // выбранное место — всегда с полной подписью
-      if (!inView ? md === 'compact' : (!hit(bx) && (vip || !hidesDot(bx, m.id))) || must) { mode = md; below = bl; used = bx; break; }
+    const visible = pt.x > -10 && pt.x < size.x + 10 && pt.y > -10 && pt.y < size.y + 10;
+    let mode = 'tiny', pos = 'r', used = null;
+    if (visible) {
+      outer: for (const md of ['big', 'compact']) {
+        for (const ps of POS) {
+          const b = md === 'big' ? box(pt, m.w, m.h || 40, ps) : box(pt, m.cw || 62, m.ch || 24, ps);
+          if (free(b, m.id)) { mode = md; pos = ps; used = b; break outer; }
+        }
+      }
+      // выбранное место подписываем всегда, даже если тесно
+      if (m.id === S.sel && mode !== 'big') { mode = 'big'; pos = pt.x > size.x / 2 ? 'l' : 'r'; used = box(pt, m.w, m.h || 40, pos); }
     }
     el.classList.toggle('compact', mode === 'compact');
     el.classList.toggle('tiny', mode === 'tiny');
-    el.classList.toggle('below', below);
+    for (const ps of POS) el.classList.toggle('p-' + ps, ps === pos);
     m.marker.setZIndexOffset(m.id === S.sel ? 3000 : mode === 'big' ? 2000 : mode === 'compact' ? 1000 : 0);
-    if (inView) placed.push(used);
+    if (used) placed.push(used);
   }
 }
 
 function selectPin(id) {
   S.sel = id;
   for (const m of S.pins) m.marker.getElement()?.firstElementChild?.classList.toggle('sel', m.id === id);
-  declutter();
   renderPeek();
+  declutter();
   if (id) {
     const m = S.pins.find((q) => q.id === id);
     if (m && S.map) {
