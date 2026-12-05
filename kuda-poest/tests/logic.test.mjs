@@ -1,0 +1,63 @@
+import assert from 'node:assert/strict';
+import * as L from '../js/logic.js';
+
+// Часы: место UTC+4, работает 12:00–02:00 каждый день
+const per = (d, oh, cd, ch) => ({ open: { day: d, hour: oh, minute: 0 }, close: { day: cd, hour: ch, minute: 0 } });
+const late = { utcOffsetMinutes: 240, regularOpeningHours: { periods: [0,1,2,3,4,5,6].map((d) => per(d, 12, (d + 1) % 7, 2)) } };
+// 2026-12-05 — суббота (day 6). 19:00 местного = 15:00 UTC
+const at = (h, m = 0, day = 5) => Date.UTC(2026, 11, day, h - 4, m);
+let s = L.statusAt(late, at(19));
+assert.equal(s.state, 'open'); assert.equal(s.closeAt, '02:00');
+s = L.statusAt(late, at(25, 30)); // 01:30 воскресенья
+assert.equal(s.state, 'warn', JSON.stringify(s));
+s = L.statusAt(late, at(25, 50)); // 01:50
+assert.equal(s.state, 'closing');
+s = L.statusAt(late, at(27)); // 03:00 вс
+assert.equal(s.state, 'closed'); assert.match(s.text, /в 12:00/);
+s = L.statusAt(late, at(9, 0, 6)); // вс 09:00 → откроется в 12:00 сегодня
+assert.match(s.text, /откроется в 12:00/);
+
+// Неделя через границу субботы → воскресенья (day 6 → 0)
+const satNight = { utcOffsetMinutes: 0, regularOpeningHours: { periods: [per(6, 20, 0, 4)] } };
+assert.equal(L.statusAt(satNight, Date.UTC(2026, 11, 6, 1)).state, 'open'); // вс 01:00
+assert.equal(L.statusAt(satNight, Date.UTC(2026, 11, 5, 21)).state, 'open'); // сб 21:00
+assert.match(L.statusAt(satNight, Date.UTC(2026, 11, 7, 12)).text, /суббота в 20:00/); // пн
+
+// Круглосуточно
+assert.equal(L.statusAt({ regularOpeningHours: { periods: [{ open: { day: 0, hour: 0, minute: 0 } }] } }, Date.now()).text, 'Круглосуточно');
+// Склейка 00:00–23:59 каждый день → круглосуточно
+const glued = { utcOffsetMinutes: 0, regularOpeningHours: { periods: [0,1,2,3,4,5,6].map((d) => ({ open: { day: d, hour: 0, minute: 0 }, close: { day: d, hour: 23, minute: 59 } })) } };
+assert.equal(L.statusAt(glued, Date.UTC(2026, 11, 5, 23, 50)).state, 'open');
+// Склейка 10:00–23:59 + 00:00–02:00 следующего дня
+const split = { utcOffsetMinutes: 0, regularOpeningHours: { periods: [per(5, 10, 5, 23), { open: { day: 6, hour: 0, minute: 0 }, close: { day: 6, hour: 2, minute: 0 } }].map((p, i) => i === 0 ? { open: p.open, close: { day: 5, hour: 23, minute: 59 } } : p) } };
+s = L.statusAt(split, Date.UTC(2026, 11, 4, 23, 30)); // пт 23:30
+assert.equal(s.state, 'open', JSON.stringify(s)); assert.equal(s.closeAt, '02:00');
+// Нет часов
+assert.equal(L.statusAt({}, Date.now()).state, 'unknown');
+
+// Классификация
+assert.equal(L.classify({ primaryType: 'turkish_restaurant', displayName: { text: 'Kebab King' }, priceLevel: 'PRICE_LEVEL_INEXPENSIVE' }), 'quick');
+assert.equal(L.classify({ primaryType: 'turkish_restaurant', displayName: { text: 'Anatolia' } }), 'restaurant');
+assert.equal(L.classify({ primaryType: 'wine_bar', displayName: { text: 'X' } }), 'bar');
+assert.equal(L.classify({ primaryType: 'hamburger_restaurant', displayName: { text: 'X' } }), 'quick');
+assert.equal(L.classify({ primaryType: 'coffee_shop', displayName: { text: 'X' } }), 'cafe');
+assert.equal(L.classify({ primaryType: 'night_club', types: ['bar'], displayName: { text: 'X' } }), 'bar');
+
+// Цены
+assert.equal(L.priceRangeText({ priceRange: { startPrice: { currencyCode: 'GEL', units: '20' }, endPrice: { currencyCode: 'GEL', units: '40' } } }), '20–40 ₾');
+assert.equal(L.priceRangeText({ priceRange: { startPrice: { currencyCode: 'RUB', units: '1500' } } }).replace(/\s/g, ' '), 'от 1 500 ₽');
+assert.equal(L.priceRangeText({}), null);
+
+// Выбор способа
+assert.deepEqual(L.pickBest(9, 7), { best: 9, mode: 'WALK' });
+assert.deepEqual(L.pickBest(25, 9), { best: 9, mode: 'TRANSIT' });
+assert.deepEqual(L.pickBest(NaN, 12), { best: 12, mode: 'TRANSIT' });
+
+// Время выхода
+const now = new Date(2026, 11, 5, 20, 0).getTime();
+assert.equal(new Date(L.departureMs({ mode: 'at', at: '19:00' }, now)).getDate(), 6); // уже прошло → завтра
+assert.equal(new Date(L.departureMs({ mode: 'at', at: '21:30' }, now)).getHours(), 21);
+assert.equal(L.departureMs({ mode: 'in', minutes: 30 }, now), now + 30 * 60000);
+assert.equal(L.plural(21, 'место', 'места', 'мест'), 'место');
+assert.equal(L.plural(12, 'место', 'места', 'мест'), 'мест');
+console.log('logic: all ok');
