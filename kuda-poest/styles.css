@@ -169,7 +169,7 @@ body.map-mode #view-map { flex: 1; position: relative; padding: 0; overflow: hid
 .leaflet-container { font: inherit; background: var(--soft); }
 .leaflet-control-attribution { font-size: 10px; }
 .map-note {
-  position: absolute; z-index: 5; top: 54px; left: 50%; transform: translateX(-50%); margin: 0; max-width: calc(100% - 32px);
+  position: absolute; z-index: 5; top: 54px; left: 50%; transform: translateX(-50%); margin: 0; max-width: calc(100% - 32px); pointer-events: none;
   background: var(--ink); color: var(--bg); font-size: 13px; padding: 6px 12px; border-radius: 999px; text-align: center; box-shadow: 0 4px 14px rgb(0 0 0 / .25);
 }
 .legend {
@@ -341,4 +341,9 @@ code { font-size: 14px; background: var(--soft); padding: 1px 5px; border-radius
 }
 @media (prefers-reduced-motion: reduce) {
   .sheet, .progress i { animation: none; }
+}
+
+.crash {
+  position: fixed; z-index: 100; top: 0; left: 0; right: 0; padding: calc(10px + var(--safe-t)) 16px 10px;
+  background: #b00020; color: #fff; font-size: 14px; line-height: 1.35; overflow-wrap: anywhere;
 }

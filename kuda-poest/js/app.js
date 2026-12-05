@@ -1,10 +1,10 @@
 import {
   CATS, catById, classify, placeName, priceLevelNum, PRICE_WORD, priceRangeText, distanceM, estimateMinutes,
   pickBest, bayesRating, balanceScore, verdict, departureMs, clock, plural, fmtCount, fmtDist, fmtShort,
-} from './logic.js?v=2';
-import { createGoogleApi, explainError, checkKey, ApiError } from './google.js?v=2';
-import { createDemoApi, DEMO_CENTER } from './demo.js?v=2';
-import * as store from './store.js?v=2';
+} from './logic.js?v=3';
+import { createGoogleApi, explainError, checkKey, ApiError } from './google.js?v=3';
+import { createDemoApi, DEMO_CENTER } from './demo.js?v=3';
+import * as store from './store.js?v=3';
 
 const { settings, saved } = store;
 const $ = (s, r = document) => r.querySelector(s);
@@ -716,7 +716,8 @@ function renderSettings() {
       </div>
       <button class="btn" data-act="clear-cache">Очистить кэш поиска</button>
     </div>
-    <p class="small mute">Данные о заведениях и маршрутах — Google Maps Platform. Карта — © участники OpenStreetMap.</p>`;
+    <p class="small mute">Данные о заведениях и маршрутах — Google Maps Platform. Карта — © участники OpenStreetMap, © CARTO.</p>
+    <p class="small mute">Версия ${esc(window.KP_VERSION || '?')}</p>`;
   $('#import-in').addEventListener('change', async (ev) => {
     const f = ev.target.files?.[0];
     if (!f) return;
@@ -755,17 +756,15 @@ let leafletP = null;
 function loadLeaflet() {
   if (window.L) return Promise.resolve(window.L);
   if (leafletP) return leafletP;
-  leafletP = new Promise((res, rej) => {
-    const css = document.createElement('link');
-    css.rel = 'stylesheet';
-    css.href = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css';
-    document.head.append(css);
-    const s = document.createElement('script');
-    s.src = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js';
-    s.onload = () => res(window.L);
-    s.onerror = () => { leafletP = null; rej(new Error('Карта не загрузилась — нет интернета?')); };
-    document.head.append(s);
+  // Стили карты должны загрузиться раньше, чем она создаётся, иначе слои разъезжаются
+  const load = (el, what) => new Promise((res, rej) => {
+    el.onload = res;
+    el.onerror = () => rej(new Error(`Не загрузилась библиотека карты (${what}). Проверь интернет или отключи блокировку в браузере для этого сайта.`));
+    document.head.append(el);
   });
+  const css = Object.assign(document.createElement('link'), { rel: 'stylesheet', href: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css' });
+  const js = Object.assign(document.createElement('script'), { src: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js' });
+  leafletP = Promise.all([load(css, 'стили'), load(js, 'скрипт')]).then(() => window.L).catch((e) => { leafletP = null; css.remove(); js.remove(); throw e; });
   return leafletP;
 }
 
@@ -779,12 +778,31 @@ function setTiles() {
   const L = window.L;
   if (!S.map || !L) return;
   const want = darkMq.matches ? 'dark' : 'light';
-  if (tileLayer?.kp === want) return;
+  if (tileLayer?.kp === want || (tileLayer?.kp === 'osm' && tilesFailed)) return;
   if (tileLayer) S.map.removeLayer(tileLayer);
-  tileLayer = L.tileLayer(TILES[want], { subdomains: 'abcd', maxZoom: 20, detectRetina: true, attribution: '© OpenStreetMap © CARTO' });
+  tileLayer = L.tileLayer(TILES[want], { subdomains: 'abcd', maxZoom: 20, attribution: '© OpenStreetMap © CARTO' });
   tileLayer.kp = want;
+  let ok = 0, bad = 0;
+  tileLayer.on('tileload', () => { ok++; });
+  tileLayer.on('tileerror', () => {
+    bad++;
+    if (bad >= 4 && ok === 0 && !tilesFailed) {
+      // подложка CARTO недоступна (блокировщик?) — берём обычную OpenStreetMap
+      tilesFailed = true;
+      S.map.removeLayer(tileLayer);
+      tileLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' });
+      tileLayer.kp = 'osm';
+      let ok2 = 0, bad2 = 0;
+      tileLayer.on('tileload', () => { ok2++; });
+      tileLayer.on('tileerror', () => {
+        if (++bad2 === 4 && ok2 === 0) mapNote('Не грузится подложка карты (блокировщик рекламы или нет интернета?) — места всё равно на своих точках.');
+      });
+      tileLayer.addTo(S.map);
+    }
+  });
   tileLayer.addTo(S.map);
 }
+let tilesFailed = false;
 darkMq.addEventListener?.('change', setTiles);
 
 const mapNote = (text) => { const n = $('#map-note'); n.textContent = text || ''; n.hidden = !text; };
@@ -815,11 +833,19 @@ function pinHtml(x) {
 }
 
 async function renderMap() {
+  try { await drawMap(); } catch (e) {
+    console.error(e);
+    mapNote('Карта сломалась: ' + (e.message || e) + '. Пришли скриншот.');
+  }
+}
+async function drawMap() {
   let L;
   if (S.loading) mapNote(S.phase || 'Ищу места…');
   try { L = await loadLeaflet(); } catch (e) { mapNote(e.message); return; }
+  if (S.tab !== 'map') return;
+  if (!S.results && !S.loading && !S.error && S.origin) { search(); return; }
   if (!S.map) {
-    S.map = L.map('map', { zoomControl: false, attributionControl: false, tap: false });
+    S.map = L.map('map', { zoomControl: false, attributionControl: false, tap: false, fadeAnimation: false });
     L.control.attribution({ position: 'topright', prefix: false }).addTo(S.map);
     setTiles();
     S.layer = L.layerGroup().addTo(S.map);
@@ -1093,7 +1119,18 @@ function init() {
   renderFilters();
   if (isDemo()) startDemo();
   else startReal();
-  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  window.kpReady = true;
+  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+    // Когда на сайте появляется новая версия, новый service worker берёт управление — перезагружаемся один раз
+    const hadController = !!navigator.serviceWorker.controller;
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || reloaded || sheetOpen) return;
+      reloaded = true;
+      location.reload();
+    });
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((r) => r.update()).catch(() => {});
+  }
 }
 
 init();
