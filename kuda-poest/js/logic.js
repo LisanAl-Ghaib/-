@@ -3,26 +3,33 @@
 export const FAST = ['fast_food_restaurant', 'hamburger_restaurant', 'sandwich_shop', 'meal_takeaway', 'food_court', 'deli'];
 export const CAFE = ['cafe', 'coffee_shop', 'bakery', 'tea_house', 'dessert_shop', 'ice_cream_shop', 'breakfast_restaurant', 'brunch_restaurant'];
 export const BAR = ['bar', 'pub', 'wine_bar'];
+// Магазины и прочее, что Google иногда отдаёт вместе с едой (супермаркеты с отделом выпечки и т.п.)
+const SHOPS = ['supermarket', 'grocery_store', 'convenience_store', 'gas_station'];
 
 export const CATS = [
-  { id: 'restaurant', label: 'Ресторан', hint: 'сесть и нормально поесть', include: ['restaurant'], exclude: [...FAST, ...CAFE, ...BAR] },
-  { id: 'quick', label: 'Перекус', hint: 'шаурма, бургеры, фастфуд', include: FAST },
-  { id: 'cafe', label: 'Кафе', hint: 'кофе, выпечка, десерты', include: CAFE },
-  { id: 'bar', label: 'Бар', hint: 'выпить и закусить', include: BAR },
+  { id: 'restaurant', label: 'Ресторан', hint: 'сесть и нормально поесть', include: ['restaurant'], exclude: [...FAST, ...CAFE, ...BAR, ...SHOPS] },
+  { id: 'quick', label: 'Перекус', hint: 'шаурма, бургеры, фастфуд', include: FAST, exclude: SHOPS },
+  { id: 'cafe', label: 'Кафе', hint: 'кофе, выпечка, десерты', include: CAFE, exclude: SHOPS },
+  { id: 'bar', label: 'Бар', hint: 'выпить и закусить', include: BAR, exclude: SHOPS },
 ];
+/** Сколько минут нужно, чтобы спокойно поесть, — от этого зависит «успеешь или нет» */
+export const NEED_MIN = { restaurant: 45, cafe: 20, quick: 15, bar: 40 };
+const NOT_FOOD = /(^|_)(store|market|supermarket|mall|gas_station|wholesaler|hotel|lodging|butcher_shop|pharmacy)$/;
 export const catById = (id) => CATS.find((c) => c.id === id) || CATS[0];
 
-const FASTFOOD_NAME = /(kebab|kebap|кебаб|шаурм|шаверм|shawarma|shaurma|d[öo]ner|донер|дёнер|гирос|gyros|hot ?dog|хот-?дог|burger|бургер|фастфуд|fast ?food|стрит-?фуд|street ?food)/i;
+const FASTFOOD_NAME = /(kebab|kebap|кебаб|шаурм|шаверм|shawarma|shaurma|d[öo]ner|донер|дёнер|гирос|gyros|hot ?dog|хот-?дог|burger|бургер|фастфуд|fast ?food|стрит-?фуд|street ?food|tacos|mcdonald|kfc|subway|snack|sandwicherie|panini)/i;
 
 export const placeName = (p) => p?.displayName?.text || p?.name || 'Без названия';
 
-/** К какому формату относится место: restaurant | quick | cafe | bar */
+/** К какому формату относится место: restaurant | quick | cafe | bar | other (не еда) */
 export function classify(p) {
   const pt = p.primaryType || '';
   const types = p.types || [];
+  if (NOT_FOOD.test(pt) || SHOPS.includes(pt)) return 'other';
   if (BAR.includes(pt)) return 'bar';
   if (FAST.includes(pt)) return 'quick';
   if (CAFE.includes(pt)) return 'cafe';
+  if (/(kebab|shawarma|hot_dog|taco|burrito|falafel|snack|food_stand|street_food|fast_food)/.test(pt)) return 'quick';
   if (FASTFOOD_NAME.test(placeName(p)) && priceLevelNum(p) < 3) return 'quick';
   if (pt === 'restaurant' || pt.endsWith('_restaurant') || ['steak_house', 'diner', 'bistro', 'brasserie', 'gastropub', 'bar_and_grill'].includes(pt)) return 'restaurant';
   if (types.includes('restaurant')) return 'restaurant';
@@ -161,8 +168,33 @@ export function statusAt(p, whenMs, deviceOffsetMin = -new Date().getTimezoneOff
   const sameDay = Math.floor(at / 1440) % 7 === d.getUTCDay() && best < 1440;
   const tomorrow = Math.floor(at / 1440) % 7 === (d.getUTCDay() + 1) % 7 && best < 2 * 1440;
   const when = sameDay ? `в ${hm(at)}` : tomorrow ? `завтра в ${hm(at)}` : `${DAYS[Math.floor(at / 1440) % 7]} в ${hm(at)}`;
-  return { state: 'closed', opensIn: best, text: `Будет закрыто · откроется ${when}` };
+  return { state: 'closed', opensIn: best, opens: when, text: `Будет закрыто · откроется ${when}` };
 }
+
+const fmtLeft = (m) => (m < 60 ? `${m} мин` : `${Math.floor(m / 60)} ч${m % 60 ? ` ${m % 60} мин` : ''}`);
+
+/**
+ * Итог «успеешь ли поесть»: color = green | yellow | red | grey | none.
+ * green — открыто ещё долго; yellow — к приходу начнут закрываться; red — формально открыто, но не успеешь;
+ * grey — закрыто сейчас и к приходу; none — часы неизвестны.
+ */
+export function verdict(p, departMs, arriveMs, cat = 'restaurant') {
+  const need = NEED_MIN[cat] || 30;
+  const a = statusAt(p, arriveMs);
+  if (a.state === 'unknown') return { color: 'none', text: 'Часы работы не указаны', short: 'часы?' };
+  if (a.allDay) return { color: 'green', text: 'Круглосуточно', short: '24/7' };
+  if (a.state === 'closed') {
+    const now = statusAt(p, departMs);
+    if (now.state !== 'closed' && now.closeAt) return { color: 'red', text: `Не успеешь: закроется в ${now.closeAt}, раньше чем доберёшься`, short: `до ${now.closeAt}` };
+    return { color: 'grey', text: `Закрыто · откроется ${a.opens || ''}`.trim(), short: 'закрыто' };
+  }
+  const left = Math.round(a.minsLeft);
+  if (left < need) return { color: 'red', text: `Не успеешь поесть: закроется в ${a.closeAt}, через ${fmtLeft(left)} после прихода`, short: `до ${a.closeAt}` };
+  if (left < need + 45) return { color: 'yellow', text: `Скоро закроется: в ${a.closeAt}, у тебя будет ${fmtLeft(left)}`, short: `до ${a.closeAt}` };
+  return { color: 'green', text: `Открыто до ${a.closeAt}`, short: `до ${a.closeAt}` };
+}
+/** Короткая запись числа отзывов: 1240 → «1,2 тыс.» */
+export const fmtShort = (n) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1).replace('.', ',')} тыс.` : String(n || 0));
 
 /** Проходит ли место фильтр «открыто к приходу» */
 export const okOnArrival = (st) => st.state === 'open' || st.state === 'warn' || st.state === 'unknown';

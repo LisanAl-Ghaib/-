@@ -1,10 +1,10 @@
 import {
   CATS, catById, classify, placeName, priceLevelNum, PRICE_WORD, priceRangeText, distanceM, estimateMinutes,
-  pickBest, bayesRating, balanceScore, statusAt, okOnArrival, departureMs, clock, plural, fmtCount, fmtDist,
-} from './logic.js';
-import { createGoogleApi, explainError, checkKey, ApiError } from './google.js';
-import { createDemoApi, DEMO_CENTER } from './demo.js';
-import * as store from './store.js';
+  pickBest, bayesRating, balanceScore, verdict, departureMs, clock, plural, fmtCount, fmtDist, fmtShort,
+} from './logic.js?v=2';
+import { createGoogleApi, explainError, checkKey, ApiError } from './google.js?v=2';
+import { createDemoApi, DEMO_CENTER } from './demo.js?v=2';
+import * as store from './store.js?v=2';
 
 const { settings, saved } = store;
 const $ = (s, r = document) => r.querySelector(s);
@@ -30,6 +30,7 @@ const SORTS = { balance: ['Баланс', 'хороший рейтинг и не
 const S = {
   tab: 'search', origin: null, when: { mode: 'now' }, results: null, loading: false, phase: '', error: null,
   showFar: false, showClosed: false, seq: 0, detail: null, savedTimes: null, savedQuery: '', keyCheck: null, map: null,
+  sel: null, pins: [], fitKey: null,
 };
 
 const isDemo = () => settings.demo || !settings.key;
@@ -162,13 +163,14 @@ async function travelTimes(a, origin, places, departMs) {
   return { map, err };
 }
 
+function itemOf(p, t, departMs) {
+  const arr = departMs + (t && fin(t.best) ? t.best : 0) * 60000;
+  const cat = classify(p);
+  return { p, t: t || { best: NaN }, st: verdict(p, departMs, arr, cat === 'other' ? settings.cat : cat), arrive: arr };
+}
 function revive(data) {
   const departMs = departureMs(S.when);
-  const items = data.places.map((p) => {
-    const t = data.times[p.id] || { best: NaN };
-    const arr = departMs + (fin(t.best) ? t.best : 0) * 60000;
-    return { p, t, st: statusAt(p, arr), arrive: arr };
-  });
+  const items = data.places.map((p) => itemOf(p, data.times[p.id], departMs));
   return { ...data, departMs, items };
 }
 
@@ -181,6 +183,7 @@ async function search(force = false) {
   const cached = !force && store.cacheGet('r:' + key);
   if (cached) { S.results = revive(cached); S.loading = false; renderResults(); return; }
   S.loading = true; S.phase = 'Ищу места рядом и у соседних станций…'; renderResults();
+  if (S.tab === 'map') renderMap();
   try {
     const a = getApi();
     const { places, stations } = await findPlaces(a, settings.cat, S.origin);
@@ -210,12 +213,15 @@ function filtered() {
   const all = (S.results?.items || []).filter((x) => !saved[x.p.id]?.hidden);
   let list = all.filter((x) => (!settings.minRating || (x.p.rating || 0) >= settings.minRating)
     && (!settings.prices.length || !priceLevelNum(x.p) || settings.prices.includes(priceLevelNum(x.p))));
-  const closed = settings.openOnArrival ? list.filter((x) => !okOnArrival(x.st)) : [];
-  if (settings.openOnArrival) list = list.filter((x) => okOnArrival(x.st));
+  const bad = (x) => x.st.color === 'red' || x.st.color === 'grey';
+  const inTime = (x) => x.t.best <= settings.maxMin;
+  const red = settings.openOnArrival ? list.filter((x) => x.st.color === 'red' && inTime(x)).sort(sorters.time) : [];
+  const closed = settings.openOnArrival ? list.filter((x) => x.st.color === 'grey' && inTime(x)).sort(sorters.time) : [];
+  if (settings.openOnArrival) list = list.filter((x) => !bad(x));
   const sort = sorters[settings.sort] || sorters.balance;
-  const near = list.filter((x) => x.t.best <= settings.maxMin).sort(sort);
-  const far = list.filter((x) => !(x.t.best <= settings.maxMin)).sort(sorters.time);
-  return { near, far, closed: closed.sort(sorters.time), total: all.length };
+  const near = list.filter(inTime).sort(sort);
+  const far = list.filter((x) => !inTime(x)).sort(sorters.time);
+  return { near, far, red, closed, total: all.length };
 }
 
 function renderFilters() {
@@ -263,7 +269,7 @@ function cardHtml(x) {
     <div class="body">
       <div class="name">${esc(placeName(p))}</div>
       <div class="meta">${type ? `<span>${esc(type)}</span>` : ''}${ratingHtml(p)}${priceHtml(p)}</div>
-      <div class="st ${st.state}">${esc(st.text)}${arrive}</div>
+      <div class="st ${st.color}"><span>${esc(st.text)}${arrive}</span></div>
       ${mineHtml(p.id)}
     </div>
     <button class="fav ${fav ? 'on' : ''}" data-fav="${esc(p.id)}" aria-label="${fav ? 'Убрать из избранного' : 'В избранное'}" aria-pressed="${!!fav}">${icon(fav ? 'heart-f' : 'heart')}</button>
@@ -298,7 +304,7 @@ function renderResults() {
     return;
   }
   if (!S.results) { box.innerHTML = ''; return; }
-  const { near, far, closed, total } = filtered();
+  const { near, far, red, closed, total } = filtered();
   const c = catById(settings.cat);
   const parts = [];
   const st = S.results.stations || [];
@@ -314,10 +320,12 @@ function renderResults() {
       ? `<p class="sec-title">Дальше ${settings.maxMin} мин</p><div class="list">${far.slice(0, 30).map(cardHtml).join('')}</div>`
       : `<button class="btn wide more" data-act="show-far">Ещё ${far.length} ${plural(far.length, 'место', 'места', 'мест')} дальше ${settings.maxMin} мин</button>`);
   }
-  if (closed.length) {
+  const hiddenBad = red.length + closed.length;
+  if (hiddenBad) {
     parts.push(S.showClosed
-      ? `<p class="sec-title">Будут закрыты к твоему приходу</p><div class="list">${closed.map(cardHtml).join('')}</div>`
-      : `<button class="btn wide more" data-act="show-closed">${closed.length} ${plural(closed.length, 'место закрыто', 'места закрыты', 'мест закрыты')} к твоему приходу — показать</button>`);
+      ? (red.length ? `<p class="sec-title">Не успеешь поесть — закроются раньше</p><div class="list">${red.map(cardHtml).join('')}</div>` : '')
+        + (closed.length ? `<p class="sec-title">Закрыто</p><div class="list">${closed.map(cardHtml).join('')}</div>` : '')
+      : `<button class="btn wide more" data-act="show-closed">${red.length ? `${red.length} — не успеешь` : ''}${red.length && closed.length ? ', ' : ''}${closed.length ? `${closed.length} закрыто` : ''} — показать</button>`);
   }
   box.innerHTML = parts.join('');
 }
@@ -482,11 +490,11 @@ function routeHtml(d) {
 
 function hoursHtml(p, st) {
   const desc = p.regularOpeningHours?.weekdayDescriptions;
-  if (!desc?.length) return `<div class="st ${st.state}">${esc(st.text)}</div>`;
+  if (!desc?.length) return `<div class="st ${st.color}"><span>${esc(st.text)}</span></div>`;
   const off = fin(p.utcOffsetMinutes) ? p.utcOffsetMinutes : -new Date().getTimezoneOffset();
   const day = new Date(Date.now() + off * 60000).getUTCDay();
   const idx = (day + 6) % 7; // у Google список начинается с понедельника
-  return `<div class="st ${st.state}">${esc(st.text)}</div>
+  return `<div class="st ${st.color}"><span>${esc(st.text)}</span></div>
     <details><summary>Часы работы</summary><div class="hours">${desc.map((x, i) => `<span class="${i === idx ? 'today' : ''}">${esc(x)}</span>`).join('')}</div></details>`;
 }
 
@@ -522,8 +530,7 @@ function renderDetail() {
 
   const t = d.t;
   const departMs = departureMs(S.when);
-  const arrive = departMs + (t && fin(t.best) ? t.best : 0) * 60000;
-  const st = statusAt(p, arrive);
+  const { st, arrive } = itemOf(p, t, departMs);
   const photos = (p.photos || []).slice(0, 8);
   const photoHtml = photos.length
     ? `<div class="photos">${photos.map((ph, i) => `<img src="${esc(a.photoUrl(ph.name, 800))}" alt="Фото ${i + 1}" loading="${i < 2 ? 'eager' : 'lazy'}" referrerpolicy="origin">`).join('')}</div>`
@@ -593,6 +600,7 @@ function dishesHtml(e) {
 function afterSavedChange() {
   if (S.tab === 'saved') renderSaved();
   if (S.tab === 'search') renderResults();
+  if (S.tab === 'map') renderPeek();
 }
 
 function toggleFav(id) {
@@ -621,11 +629,7 @@ function renderSaved() {
     if (fin(ta) || fin(tb)) return (fin(ta) ? ta : 1e9) - (fin(tb) ? tb : 1e9);
     return (b.updatedAt || 0) - (a.updatedAt || 0);
   });
-  const items = list.map((e) => {
-    const t = times[e.snap.id] || null;
-    const arrive = departMs + (t && fin(t.best) ? t.best : 0) * 60000;
-    return { p: e.snap, t, st: statusAt(e.snap, arrive), arrive };
-  });
+  const items = list.map((e) => itemOf(e.snap, times[e.snap.id], departMs));
   const v = $('#view-saved');
   v.innerHTML = `<h2>Моё</h2>
     <p class="mute small" style="margin-top:0">Любимые места, заметки и блюда. Хранятся на этом телефоне — сделай копию в настройках, чтобы не потерять.</p>
@@ -746,7 +750,7 @@ function startReal() {
   else locate();
 }
 
-// ---------- Карта (Leaflet + OpenStreetMap, загружается при первом открытии) ----------
+// ---------- Карта (Leaflet + тайлы CARTO на данных OpenStreetMap, загружается при первом открытии) ----------
 let leafletP = null;
 function loadLeaflet() {
   if (window.L) return Promise.resolve(window.L);
@@ -764,33 +768,155 @@ function loadLeaflet() {
   });
   return leafletP;
 }
+
+const TILES = {
+  light: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
+  dark: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
+};
+const darkMq = matchMedia('(prefers-color-scheme: dark)');
+let tileLayer = null;
+function setTiles() {
+  const L = window.L;
+  if (!S.map || !L) return;
+  const want = darkMq.matches ? 'dark' : 'light';
+  if (tileLayer?.kp === want) return;
+  if (tileLayer) S.map.removeLayer(tileLayer);
+  tileLayer = L.tileLayer(TILES[want], { subdomains: 'abcd', maxZoom: 20, detectRetina: true, attribution: '© OpenStreetMap © CARTO' });
+  tileLayer.kp = want;
+  tileLayer.addTo(S.map);
+}
+darkMq.addEventListener?.('change', setTiles);
+
+const mapNote = (text) => { const n = $('#map-note'); n.textContent = text || ''; n.hidden = !text; };
+
+/** Места для карты: подходящие + «не успеешь» (красные) — чтобы было видно и их */
+function mapItems() {
+  const { near, far, red, closed } = filtered();
+  return [...near, ...red, ...(S.showFar ? far : []), ...(S.showClosed ? closed : [])];
+}
+
+function pinInfo(p) {
+  const parts = [];
+  if (p.rating) parts.push(`★${p.rating.toFixed(1).replace('.', ',')} (${fmtShort(p.userRatingCount)})`);
+  const r = priceRangeText(p);
+  const l = priceLevelNum(p);
+  if (r) parts.push(r); else if (l) parts.push(PRICE_SHORT[l]);
+  return parts.join(' · ');
+}
+function pinHtml(x) {
+  const { p, t, st } = x;
+  const n = fin(t.best) ? `${t.src === 'est' ? '≈' : ''}${Math.max(1, Math.round(t.best))}` : '?';
+  const ic = t.mode === 'WALK' ? 'walk' : 'metro';
+  const info = pinInfo(p);
+  return `<div class="pin ${st.color}${S.sel === p.id ? ' sel' : ''}">
+    <div class="pin-a"><i class="dot"></i><b>${n}</b><small>мин</small><svg class="pic" aria-hidden="true"><use href="#i-${ic}"/></svg><span class="pn">${esc(placeName(p))}</span></div>
+    ${info ? `<div class="pin-i">${esc(info)}</div>` : ''}
+  </div>`;
+}
+
 async function renderMap() {
-  const note = $('#map-note');
   let L;
-  try { L = await loadLeaflet(); } catch (e) { note.textContent = e.message; return; }
+  if (S.loading) mapNote(S.phase || 'Ищу места…');
+  try { L = await loadLeaflet(); } catch (e) { mapNote(e.message); return; }
   if (!S.map) {
-    S.map = L.map('map', { zoomControl: false, attributionControl: true });
-    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(S.map);
+    S.map = L.map('map', { zoomControl: false, attributionControl: false, tap: false });
+    L.control.attribution({ position: 'topright', prefix: false }).addTo(S.map);
+    setTiles();
     S.layer = L.layerGroup().addTo(S.map);
+    S.map.on('zoomend moveend', declutter);
+    S.map.on('click', () => { if (S.sel) selectPin(null); });
   }
   S.map.invalidateSize();
   S.layer.clearLayers();
-  if (!S.origin) { note.textContent = 'Выбери, где ты, чтобы увидеть места на карте.'; return; }
-  const pts = [[S.origin.lat, S.origin.lng]];
-  L.marker(pts[0], { icon: L.divIcon({ className: '', html: '<div class="me-dot"></div>', iconSize: [18, 18] }), title: 'Ты здесь' }).addTo(S.layer);
-  const { near, far } = filtered();
-  const list = [...near, ...(S.showFar ? far : [])];
-  for (const x of list) {
-    const pos = [x.p.location.latitude, x.p.location.longitude];
-    pts.push(pos);
-    const n = fin(x.t.best) ? Math.round(x.t.best) : '?';
-    const cls = x.t.mode === 'WALK' ? 'walk' : '';
-    const m = L.marker(pos, { icon: L.divIcon({ className: '', html: `<div class="pin ${cls}">${n}′</div>`, iconSize: [36, 26], iconAnchor: [18, 13] }), title: placeName(x.p) });
-    m.on('click', () => openPlace(x.p.id));
+  S.pins = [];
+  if (!S.origin) { mapNote('Выбери, где ты, чтобы увидеть места на карте.'); renderPeek(); return; }
+  const me = [S.origin.lat, S.origin.lng];
+  L.marker(me, { icon: L.divIcon({ className: 'me-wrap', html: '<div class="me-dot"></div>', iconSize: [22, 22] }), title: 'Ты здесь', keyboard: false, interactive: false }).addTo(S.layer);
+  const items = S.loading ? [] : mapItems();
+  const departMs = departureMs(S.when);
+  for (const x of items) {
+    const ll = [x.p.location.latitude, x.p.location.longitude];
+    const m = L.marker(ll, { icon: L.divIcon({ className: 'pin-wrap', html: pinHtml(x), iconSize: null }), title: placeName(x.p), riseOnHover: true });
+    m.on('click', (ev) => { L.DomEvent.stopPropagation(ev); selectPin(x.p.id); });
     m.addTo(S.layer);
+    const name = placeName(x.p);
+    const w = Math.min(230, Math.max(Math.min(name.length, 22) * 7.6 + 78, pinInfo(x.p).length * 6.6 + 24));
+    S.pins.push({ id: x.p.id, ll: L.latLng(ll), marker: m, w, score: balanceScore(x.p, x.t.best) + (x.st.color === 'red' ? -40 : 0) });
   }
-  S.map.fitBounds(L.latLngBounds(pts).pad(0.15), { maxZoom: 16 });
-  note.textContent = list.length ? `${list.length} ${plural(list.length, 'место', 'места', 'мест')} с учётом фильтров. Цифра — минуты в пути; тёмные — пешком, красные — на транспорте.` : 'С такими фильтрами мест нет.';
+  if (S.sel && !items.some((x) => x.p.id === S.sel)) S.sel = null;
+  // подгоняем масштаб только при новом поиске, а не при каждом фильтре
+  const fitKey = `${S.results?.key}|${S.origin.lat}|${S.origin.lng}`;
+  if (S.fitKey !== fitKey && items.length) {
+    S.fitKey = fitKey;
+    fitMap();
+  } else if (!items.length && S.fitKey !== fitKey) {
+    S.map.setView(me, 15);
+  }
+  declutter();
+  renderPeek();
+  if (S.loading) return;
+  if (!items.length) mapNote(S.error ? S.error.msg : 'С такими фильтрами мест нет — ослабь их.');
+  else mapNote(S.results?.routesErr ? 'Время примерное (≈) — не включён Routes API' : '');
+  void departMs;
+}
+
+function fitMap() {
+  const L = window.L;
+  if (!S.map || !S.origin) return;
+  const pts = [[S.origin.lat, S.origin.lng], ...S.pins.map((p) => p.ll)];
+  // ближайшие 12 по баллу — чтобы не отдалять карту из-за одного дальнего места
+  const top = S.pins.slice().sort((a, b) => b.score - a.score).slice(0, 12).map((p) => p.ll);
+  const b = L.latLngBounds(top.length ? [pts[0], ...top] : pts);
+  S.map.fitBounds(b, { paddingTopLeft: [30, 70], paddingBottomRight: [30, S.sel ? 190 : 40], maxZoom: 16 });
+}
+
+/** Раскрываем подписи там, где они не налезают друг на друга; остальные — компактные «● 7 мин» */
+function declutter() {
+  if (!S.map || !S.pins.length) return;
+  const size = S.map.getSize();
+  const placed = [];
+  const order = S.pins.slice().sort((a, b) => (b.id === S.sel) - (a.id === S.sel) || b.score - a.score);
+  for (const m of order) {
+    const el = m.marker.getElement()?.firstElementChild;
+    if (!el) continue;
+    const pt = S.map.latLngToContainerPoint(m.ll);
+    const inView = pt.x > -120 && pt.x < size.x + 120 && pt.y > -80 && pt.y < size.y + 80;
+    const big = { x1: pt.x - m.w / 2, x2: pt.x + m.w / 2, y1: pt.y - 58, y2: pt.y };
+    const hit = (bx) => placed.some((q) => !(bx.x2 < q.x1 || bx.x1 > q.x2 || bx.y2 < q.y1 || bx.y1 > q.y2));
+    const expand = m.id === S.sel || (inView && !hit(big));
+    el.classList.toggle('compact', !expand);
+    m.marker.setZIndexOffset(m.id === S.sel ? 2000 : expand ? 1000 : 0);
+    if (inView) placed.push(expand ? big : { x1: pt.x - 34, x2: pt.x + 34, y1: pt.y - 36, y2: pt.y });
+  }
+}
+
+function selectPin(id) {
+  S.sel = id;
+  for (const m of S.pins) m.marker.getElement()?.firstElementChild?.classList.toggle('sel', m.id === id);
+  declutter();
+  renderPeek();
+  if (id) {
+    const m = S.pins.find((q) => q.id === id);
+    if (m && S.map) {
+      // если место у нижнего края — сдвигаем карту, чтобы его не закрыла карточка
+      const pt = S.map.latLngToContainerPoint(m.ll);
+      const h = S.map.getSize().y;
+      if (pt.y > h - 230 || pt.y < 90) S.map.panBy([0, pt.y - (h - 230) / 2 - 40], { animate: true });
+    }
+  }
+}
+
+function renderPeek() {
+  const box = $('#peek');
+  const x = S.sel && mapItems().find((i) => i.p.id === S.sel);
+  if (!x) { box.hidden = true; box.innerHTML = ''; return; }
+  const link = mapsLink(x.p, x.t.mode);
+  box.innerHTML = `${cardHtml(x)}
+    <div class="peek-act">
+      <button class="btn main" data-open="${esc(x.p.id)}">Меню, отзывы, бронь</button>
+      ${link ? `<a class="btn" href="${esc(link)}" target="_blank" rel="noopener">${icon('route')}Маршрут</a>` : ''}
+    </div>`;
+  box.hidden = false;
 }
 
 // ---------- Вкладки, тосты, события ----------
@@ -798,7 +924,10 @@ function switchTab(tab) {
   S.tab = tab;
   for (const b of document.querySelectorAll('.tabs button')) b.classList.toggle('on', b.dataset.tab === tab);
   for (const v of ['search', 'map', 'saved', 'settings']) $('#view-' + v).hidden = v !== tab;
-  $('.top').hidden = tab === 'settings' || tab === 'saved';
+  const plain = tab === 'settings' || tab === 'saved';
+  $('.top').hidden = plain;
+  $('#bar').hidden = plain;
+  document.body.classList.toggle('map-mode', tab === 'map');
   if (tab === 'saved') { renderSaved(); if (S.origin && !S.savedTimes && keptList().length) computeSavedTimes(); }
   if (tab === 'settings') renderSettings();
   if (tab === 'map') renderMap();
@@ -849,6 +978,7 @@ const actions = {
   'toast-act': () => { toast.action?.(); $('#toast').hidden = true; },
   expand: (el) => el.classList.toggle('full'),
   'saved-times': computeSavedTimes,
+  'map-fit': () => { selectPin(null); fitMap(); },
   'key-save': saveKey,
   'key-show': () => { const i = $('#key-in'); i.type = i.type === 'password' ? 'text' : 'password'; },
   'key-del': () => { store.saveSettings({ key: '', demo: false }); S.keyCheck = null; store.clearCache(); renderSettings(); startDemo(); },

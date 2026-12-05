@@ -61,3 +61,22 @@ assert.equal(L.departureMs({ mode: 'in', minutes: 30 }, now), now + 30 * 60000);
 assert.equal(L.plural(21, 'место', 'места', 'мест'), 'место');
 assert.equal(L.plural(12, 'место', 'места', 'мест'), 'мест');
 console.log('logic: all ok');
+
+// «Успеешь ли поесть»: место UTC+1, ресторан 12:00–23:00
+const rest = { utcOffsetMinutes: 60, regularOpeningHours: { periods: [0,1,2,3,4,5,6].map((d) => per(d, 12, d, 23)) } };
+const loc = (h, m = 0) => Date.UTC(2026, 11, 5, h - 1, m); // суббота, местное время
+assert.equal(L.verdict(rest, loc(19), loc(19, 15), 'restaurant').color, 'green');
+assert.equal(L.verdict(rest, loc(21, 30), loc(21, 45), 'restaurant').color, 'yellow'); // 75 мин до закрытия
+assert.equal(L.verdict(rest, loc(22, 10), loc(22, 25), 'restaurant').color, 'red'); // 35 мин — поесть не успеешь
+assert.equal(L.verdict(rest, loc(22, 10), loc(22, 25), 'quick').color, 'yellow'); // перекусить — успеешь
+assert.equal(L.verdict(rest, loc(22, 50), loc(23, 5), 'restaurant').color, 'red'); // открыто сейчас, к приходу закрыто
+assert.match(L.verdict(rest, loc(22, 50), loc(23, 5), 'restaurant').text, /Не успеешь/);
+assert.equal(L.verdict(rest, loc(23, 30), loc(23, 45), 'restaurant').color, 'grey'); // закрыто и сейчас
+assert.equal(L.verdict(rest, loc(11, 50), loc(12, 5), 'restaurant').color, 'green'); // откроется к приходу
+assert.equal(L.verdict({}, loc(12), loc(12), 'bar').color, 'none');
+// Супермаркет — не еда
+assert.equal(L.classify({ primaryType: 'supermarket', types: ['supermarket', 'deli', 'bakery'], displayName: { text: 'franprix' } }), 'other');
+assert.equal(L.classify({ primaryType: 'kebab_shop', displayName: { text: 'Istanbul' } }), 'quick');
+assert.equal(L.classify({ primaryType: 'restaurant', displayName: { text: "O'Tacos" } }), 'quick');
+assert.equal(L.fmtShort(1240), '1,2 тыс.');
+console.log('verdict: all ok');
